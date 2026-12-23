@@ -47,6 +47,13 @@ class CliTests(unittest.TestCase):
             self.assertIn("[힌트]", result.stderr)
             self.assertNotIn("Traceback", result.stderr)
 
+    def test_file_error_has_exit_one_and_hint(self):
+        result = self.run_cli("import", "-from", str(self.root / "missing.csv"))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("[오류]", result.stderr)
+        self.assertIn("[힌트]", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

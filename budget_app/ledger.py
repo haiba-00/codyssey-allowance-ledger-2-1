@@ -8,11 +8,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from datetime import datetime, timezone
 import os
-import tempfile
 from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from .decorators import timed
+from .decorators import timed, validate_params
 from .errors import LedgerError
 from .model import Entry, category_name, day, kind, money, month, tags
 from .storage import LedgerFiles, atomic_file, read_rows, write_rows
@@ -118,8 +117,8 @@ class Ledger:
             raise LedgerError(f"등록되지 않은 카테고리입니다. {name}", "category list 또는 category add를 사용하세요.")
         return name
 
+    @validate_params(name=category_name)
     def change_category(self, name: str, *, remove: bool = False) -> None:
-        name = category_name(name)
         with self.files.exclusive():
             names = self.categories()
             if remove:
@@ -133,6 +132,7 @@ class Ledger:
                 names.add(name)
             write_rows(self.files.categories, ({"name": value} for value in sorted(names)))
 
+    @validate_params(date=day, type=kind, amount=money)
     def add(self, *, date: str, type: str, category: str, amount: str | int,
             memo: str = "", tag_text: str = "") -> Entry:
         with self.files.exclusive():
@@ -141,12 +141,14 @@ class Ledger:
             self.files.save_entries(merge(self.files.rows(), (entry,), key=lambda e: e.order))
         return entry
 
-    def search(self, selection: Selection, limit: int | None = None) -> Iterator[Entry]:
+    def search(self, selection: Selection, limit: str | int | None = None) -> Iterator[Entry]:
         if limit is not None:
             limit = money(limit)
         count = 0
         with closing(self.files.rows(newest=True)) as entries:
             for entry in entries:
+                if selection.start and entry.date < selection.start:
+                    break
                 if selection.accepts(entry):
                     yield entry
                     count += 1
@@ -200,8 +202,9 @@ class Ledger:
                 raise LedgerError("예산 파일이 잘못되었습니다.", "백업을 확인하세요.") from None
         return result
 
+    @validate_params(period=month, amount=money)
     def set_budget(self, period: str, amount: str | int) -> int:
-        period, value = month(period), money(amount)
+        value = money(amount)
         with self.files.exclusive():
             budgets = self.budgets()
             budgets[period] = value
@@ -209,19 +212,24 @@ class Ledger:
         return value
 
     @timed
-    def summary(self, period: str, top: int) -> MonthlyReport:
-        period, top = month(period), money(top)
+    @validate_params(period=month, top=money)
+    def summary(self, period: str, top: str | int) -> MonthlyReport:
+        top = money(top)
         count = income = expense = 0
         amounts: dict[str, int] = {}
-        for entry in self.files.rows():
-            if not entry.date.startswith(period + "-"):
-                continue
-            count += 1
-            if entry.type == "income":
-                income += entry.amount
-            else:
-                expense += entry.amount
-                amounts[entry.category] = amounts.get(entry.category, 0) + entry.amount
+        with closing(self.files.rows(newest=True)) as entries:
+            for entry in entries:
+                entry_month = entry.date[:7]
+                if entry_month < period:
+                    break
+                if entry_month > period:
+                    continue
+                count += 1
+                if entry.type == "income":
+                    income += entry.amount
+                else:
+                    expense += entry.amount
+                    amounts[entry.category] = amounts.get(entry.category, 0) + entry.amount
         ranking = tuple(sorted(amounts.items(), key=lambda pair: (-pair[1], pair[0]))[:top])
         return MonthlyReport(period, count, income, expense, self.budgets().get(period), ranking)
 

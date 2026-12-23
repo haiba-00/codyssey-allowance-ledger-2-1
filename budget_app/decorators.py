@@ -1,16 +1,35 @@
 from collections.abc import Callable
 from functools import wraps
 import csv
+from inspect import signature
 import logging
-from pathlib import Path
 import sys
 from time import perf_counter
-from typing import ParamSpec, TypeVar
+from typing import Any, ParamSpec, TypeVar
 
 from .errors import LedgerError
 
 P = ParamSpec("P")
 R = TypeVar("R")
+
+
+def validate_params(**validators: Callable[[Any], Any]) -> Callable[[Callable[P, R]], Callable[P, R]]:
+    """지정한 인자를 함수 실행 전에 검증하고 정규화한다."""
+    def decorate(function: Callable[P, R]) -> Callable[P, R]:
+        contract = signature(function)
+        unknown = validators.keys() - contract.parameters.keys()
+        if unknown:
+            raise ValueError(f"Unknown validation parameters: {sorted(unknown)}")
+
+        @wraps(function)
+        def wrapped(*args: P.args, **kwargs: P.kwargs) -> R:
+            bound = contract.bind(*args, **kwargs)
+            bound.apply_defaults()
+            for name, validate in validators.items():
+                bound.arguments[name] = validate(bound.arguments[name])
+            return function(*bound.args, **bound.kwargs)
+        return wrapped
+    return decorate
 
 
 def timed(function: Callable[P, R]) -> Callable[P, R]:
