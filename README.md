@@ -158,3 +158,91 @@ python -m scripts.benchmark --size 100000
 ~~~
 
 측정 방식과 결과는 [대용량 측정 기록](docs/scale.md)을 참고하세요. tracemalloc은 Python 할당량을 측정하며 운영체제 파일 캐시는 포함하지 않습니다.
+
+## 타입힌트 코드 예제
+
+[scripts/type_example.py](scripts/type_example.py)는 실제 Entry와 money를 사용합니다. 다음 함수는 Entry를 받고 int를 반환합니다.
+
+~~~python
+from budget_app.model import Entry, money
+
+def expense_amount(entry: Entry) -> int:
+    return entry.amount if entry.type == "expense" else 0
+
+entry = Entry(date="2024-01-15", type="expense", category="food", amount=money("15000"))
+print(expense_amount(entry))  # 15000
+# expense_amount("15000")  # 정적 검사에서 Entry 인자 타입 오류
+~~~
+
+적용 전 서명은 `def expense_amount(entry)`이며 인자가 보통 Any로 취급됩니다. 적용 후 서명은 `def expense_amount(entry: Entry) -> int`이며 문자열 호출을 정적 검사에서 탐지할 수 있습니다. Entry의 amount에 문자열을 직접 전달하는 경우도 정적 검사 대상입니다. money는 문자열을 검증하고 int로 변환합니다. 실제 조회의 반환형은 Ledger.search의 Iterator[Entry]이며, 반복문에서 각 항목의 필드 자동 완성을 지원합니다. Python 실행 시 입력값 검증은 validate_params와 Entry가 담당합니다.
+
+~~~bash
+python -m scripts.type_example
+~~~
+
+## 명령과 결과 빠른 확인
+
+| 입력 예 | 확인할 결과 |
+| --- | --- |
+| add | 날짜와 금액 등을 입력한 뒤 저장 완료와 ID 표시 |
+| list -limit 5 | 최신 거래 최대 5건 |
+| search -category food -type expense | food 지출만 최신순 표시 |
+| update -id 실제ID -amount 17000 | 수정 완료와 ID 표시 |
+| delete -id 실제ID | 삭제 완료와 ID 표시 |
+| category add -name coffee | 카테고리 저장 |
+| category remove -name coffee | 사용하지 않으면 삭제, 거래가 있으면 수정 안내 |
+| budget set -month 2024-01 -amount 10000 | 해당 월 예산 저장 |
+| budget get -month 2024-01 | 저장된 예산 조회 |
+| summary -month 2024-01 -top 3 | 수입·지출·잔액과 예산 사용률 및 초과 경고 |
+| import -from examples/import.csv | 검증 후 가져온 건수 표시 |
+| export -out january.csv -month 2024-01 | 고정된 6개 열과 내보낸 건수 표시 |
+| backup | data/backups 아래 ZIP 경로 표시 |
+
+예를 들어 budget set으로 10,000원을 저장하고 budget get으로 확인한 뒤 summary를 실행하면 지출 17,000원인 달에 170.0%와 초과 경고가 표시됩니다. 프로그램을 다시 시작해도 data/transactions.jsonl, data/categories.jsonl, data/budgets.jsonl을 다시 읽습니다. 백업은 data/backups에 저장됩니다.
+
+카테고리 삭제가 거부되면 해당 거래를 update -id 실제ID -category other로 옮기거나 거래를 삭제한 뒤 다시 시도합니다. 다른 거래도 같은 카테고리를 사용하는지 list 또는 search로 확인하세요.
+
+가져오기 필수 열은 date, type, category, amount입니다. 내보내기는 date, type, category, amount, memo, tags 순서로 고정합니다. 내부 JSONL은 ID와 태그 목록을 보존하고 CSV는 외부 표와 교환할 때 사용합니다.
+
+## 오류와 종료 코드 예시
+
+| 상황 | 메시지 예 | 종료 코드 |
+| --- | --- | --- |
+| 날짜 오류 | 날짜가 올바르지 않습니다. YYYY-MM-DD 형식 안내 | 2 |
+| 금액 0 | 금액은 0보다 커야 합니다. 양수 정수 안내 | 2 |
+| 없는 거래 ID | 거래를 찾을 수 없습니다. list에서 ID 확인 안내 | 2 |
+| 사용 중인 카테고리 | 거래에서 사용 중인 카테고리입니다. 거래 수정 안내 | 2 |
+| CSV 파일 접근 실패 | 파일을 처리하지 못했습니다. 경로와 권한 확인 안내 | 1 |
+| 정상 실행 | 저장·조회 등 요청 결과 출력 | 0 |
+
+CSV의 세 번째 행에 잘못된 날짜가 있으면 다음과 같이 첫 오류를 보고합니다.
+
+~~~text
+[오류] CSV 3행에서 실패했습니다. 날짜가 올바르지 않습니다.
+[힌트] YYYY-MM-DD 형식으로 입력하세요.
+~~~
+
+이 경우 거래 파일은 교체되지 않습니다. 원본을 확인한 후 CSV를 수정해 다시 실행하세요. 오류 출력은 표준 오류로 전달됩니다.
+
+## 데코레이터와 저장 순서
+
+validate_params는 add와 budget set 등에서 날짜·월·금액 검증을 재사용합니다. cli_errors는 CLI의 도메인 오류와 파일 오류를 종료 코드 및 힌트로 바꿉니다. timed는 summary와 CSV 작업 시간을 -verbose 로그에 기록합니다.
+
+~~~text
+CLI → validate_params → LedgerFiles 잠금 → Ledger 카테고리 확인
+    → Entry 검증 → 임시 파일 작성·동기화 → 원자 교체 → 잠금 해제
+backup → 잠금 → 세 JSONL 파일 ZIP 작성 → 백업 교체 → 잠금 해제
+~~~
+
+add는 입력 검증 후 잠금을 얻고 잠금 안에서 카테고리를 확인합니다. 다른 쓰기가 잠금을 보유하면 재시도 안내를 출력합니다. 실패와 복구 절차는 [설계 및 복구 안내](docs/design-and-recovery.md)에 있습니다.
+
+## 병목과 측정 결과 요약
+
+| 병목 | 처리 방식 | 100,000건 측정 |
+| --- | --- | --- |
+| 전체 목록 객체 누적 | 제너레이터로 한 건씩 순회 | 전체 list 54.855 MiB, 순회 0.057 MiB |
+| 최신 목록의 전체 읽기 | 끝에서 64 KiB 블록으로 읽고 limit에서 중단 | 최신 20건 0.002초, 0.150 MiB |
+| 기간 검색과 월 집계 | 정렬된 날짜를 이용해 시작일 이전에 중단 | 별도 시간 측정 없음 |
+| 수정과 삭제 | 임시 파일로 전체 거래를 재작성 | 쓰기 시간과 임시 공간이 파일 크기에 비례 |
+
+수치는 [측정 기록](docs/scale.md)의 Windows Python 3.12.10 tracemalloc 결과입니다. 환경에 따라 달라집니다. 목록과 월 집계는 날짜 정렬을 활용하며 별도의 데이터베이스 색인은 없습니다.
