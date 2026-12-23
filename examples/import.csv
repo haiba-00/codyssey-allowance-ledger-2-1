@@ -1,0 +1,4 @@
+date,type,category,amount,memo,tags
+2024-01-15,expense,food,15000,점심,meal
+2024-01-14,income,salary,3000000,월급,monthly
+2024-01-12,expense,transport,20000,교통비,travel
